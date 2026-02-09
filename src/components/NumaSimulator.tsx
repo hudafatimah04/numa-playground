@@ -124,7 +124,9 @@ const NumaSimulator: React.FC = () => {
   const [showCase5Decision, setShowCase5Decision] = useState(false);
   const [case5MigrationTriggered, setCase5MigrationTriggered] = useState(false);
   const [case5PostMigration, setCase5PostMigration] = useState(false);
-  
+  const [showCase5Analysis, setShowCase5Analysis] = useState(false);
+const [case5NoMigration, setCase5NoMigration] = useState(false);
+
   // UMA (Case 0) specific state
   const [umaStats, setUmaStats] = useState<UMAStats>({
     busUtilization: 0,
@@ -142,6 +144,7 @@ const NumaSimulator: React.FC = () => {
   const remoteAccessCount = useRef(0);
   const queueTimeCounter = useRef(0);
   const timeSliceCounter = useRef(0);
+  const case5ObservationCounter = useRef(0);
 
   const cases = [
     {
@@ -856,6 +859,8 @@ const NumaSimulator: React.FC = () => {
 
   // Case 5: Perform migration after threshold reached
   const performCase5Migration = () => {
+    if (case5NoMigration) return;
+
     setIsRunning(false);
     setMigrationInProgress(true);
     setMigrationProgress(0);
@@ -932,17 +937,21 @@ const NumaSimulator: React.FC = () => {
     setCase5Phase('result');
     
     const result: ResultData = {
-      title: "✅ Global NUMA Optimizer Success",
-      summary: "Workload-aware scheduling achieved optimal placement. Memory-intensive processes preserved locality while CPU-intensive process was migrated for efficiency.",
-      details: [
-        { label: "P1 (Memory-Intensive)", value: "100% Local", color: "text-green-400" },
-        { label: "P2 (CPU-Intensive)", value: "Migrated → 100% Local", color: "text-green-400" },
-        { label: "P3 (Memory-Intensive)", value: "100% Local", color: "text-green-400" },
-        { label: "CPU Utilization", value: "High", color: "text-blue-400" }
-      ],
-      conclusion: "The Global NUMA Optimizer correctly classified workloads: P1 and P3 (memory-intensive) were pinned for locality. P2 (CPU-intensive) was allowed to run remotely initially, then migrated when the cost-benefit analysis justified it. This reflects modern NUMA balancing in Linux 4.x+ and VMware ESXi."
-    };
-    
+  title: "✅ Global NUMA Optimizer – Workload-Aware Success",
+  summary:
+    "CPU-intensive workload was allowed to run with remote access. Memory-intensive workloads preserved perfect locality.",
+
+  details: [
+    { label: "P1 (Memory-Intensive)", value: "100% Local", color: "text-green-400" },
+    { label: "P2 (CPU-Intensive)", value: "48% Remote (Accepted)", color: "text-yellow-400" },
+    { label: "P3 (Memory-Intensive)", value: "100% Local", color: "text-green-400" },
+    { label: "Migrations", value: "0", color: "text-blue-400" }
+  ],
+
+  conclusion:
+    "The optimizer avoided unnecessary migration. CPU-intensive workloads tolerate remote access, while memory-intensive workloads require strict locality. This trade-off improves overall system performance."
+};
+
     setResultData(result);
     setCasePhase('result');
   };
@@ -1029,7 +1038,8 @@ const NumaSimulator: React.FC = () => {
     // Case 5: Special handling for Global NUMA Optimizer
     if (currentCase === 5 && case5Phase === 'running') {
       timeSliceCounter.current += 1;
-      
+      case5ObservationCounter.current += 1;
+
       // Time-slice rotation for Node 1 threads
       if (runQueue.length > 0 && timeSliceCounter.current % 3 === 0) {
         const node1Threads = cores.node1.filter((t): t is Thread => t !== null);
@@ -1080,9 +1090,25 @@ const NumaSimulator: React.FC = () => {
       });
       
       // Check migration threshold for P2 (CPU-intensive)
-      if (!case5MigrationTriggered && remoteAccessCount.current >= remoteAccessThreshold) {
-        performCase5Migration();
-      }
+      // Case 5: CPU-intensive workload → analyze but DO NOT migrate
+if (
+  !case5MigrationTriggered &&
+  remoteAccessCount.current >= remoteAccessThreshold
+) {
+  setIsRunning(false);
+  setCase5MigrationTriggered(true);
+  setShowCase5Analysis(true);
+}
+// ✅ FINALIZE CASE 5 WHEN WE DECIDE NOT TO MIGRATE
+if (
+  case5NoMigration &&
+  case5ObservationCounter.current >= 25 // ~10 seconds
+) {
+  setIsRunning(false);
+  showCase5Result(); // 🔥 THIS WAS MISSING
+  return;
+}
+
       
       return;
     }
@@ -1471,7 +1497,8 @@ const NumaSimulator: React.FC = () => {
       if (case5Phase === 'running') {
         if (migrationInProgress) return "📦 MIGRATING: Cost-benefit analysis justified moving P2 to Node 1!";
         if (case5PostMigration) return "✅ Post-migration: All processes now have 100% local access!";
-        return `⚙️ Running... P2 experiencing remote access (${remoteAccessCount.current}/${remoteAccessThreshold})`;
+        return `⚙️ Running... P2 remote access tolerated (${remoteAccessCount.current}/${remoteAccessThreshold})`;
+
       }
     }
     
@@ -1797,7 +1824,53 @@ const NumaSimulator: React.FC = () => {
         </button>
       </div>
     );
+  
+  
   };
+const renderCase5Analysis = () => {
+  if (currentCase !== 5 || !showCase5Analysis) return null;
+
+  return (
+    <div className="bg-red-900/20 border-2 border-red-500 rounded-lg p-4 mb-4">
+      <h3 className="text-lg font-bold mb-2">📊 Migration Analysis</h3>
+
+      <div className="bg-gray-800 rounded-lg p-3 text-sm mb-3">
+        <p className="font-semibold mb-2">
+          P2 (CPU-Intensive) reached migration threshold
+        </p>
+
+        <ul className="space-y-1 text-gray-300 text-xs">
+          <li>• Workload: CPU-intensive (90% compute)</li>
+          <li>• Remote access penalty: ~90ns</li>
+          <li>• Memory access frequency: LOW</li>
+          <li>• Performance impact: ~10%</li>
+        </ul>
+      </div>
+
+      <div className="bg-green-900/30 border border-green-500 rounded-lg p-3 mb-3">
+        <h4 className="font-bold text-green-400">❌ Decision: DO NOT MIGRATE</h4>
+        <p className="text-xs text-gray-300 mt-1">
+          CPU-bound workloads tolerate remote memory.
+          Migrating 30MB costs more than the 10% slowdown.
+        </p>
+      </div>
+
+      <button
+        onClick={() => {
+          setShowCase5Analysis(false);
+          setCase5NoMigration(true);
+          case5ObservationCounter.current = 0; // RESET OBSERVATION WINDOW
+          setCase5Phase('running'); // ← ADD THIS
+          setIsRunning(true);
+        }}
+        className="w-full py-2 bg-blue-600 hover:bg-blue-700 rounded-lg font-bold transition"
+      >
+        Continue Simulation
+      </button>
+    </div>
+  );
+};
+
 
   // Case 5 Result Screen
   const renderCase5Result = () => {
@@ -2109,6 +2182,7 @@ const NumaSimulator: React.FC = () => {
             {renderCase5Topology()}
             {renderCase5ProcessCard()}
             {renderCase5Decision()}
+            {renderCase5Analysis()}
 
             {/* UMA Architecture (Case 0) */}
             {cases[currentCase].isUMA && (
@@ -2594,7 +2668,11 @@ const NumaSimulator: React.FC = () => {
                   Reset
                 </button>
 
-                {casePhase === 'running' && currentCase !== 3 && currentCase !== 4 && (
+                {casePhase === 'running' &&
+currentCase !== 3 &&
+currentCase !== 4 &&
+currentCase !== 5
+&& (
                   <button
                     onClick={showResultScreen}
                     className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 rounded-lg font-bold transition text-sm"
